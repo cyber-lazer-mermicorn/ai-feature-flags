@@ -130,3 +130,37 @@ test('weighted assignment is stable and zero-weight variant receives no traffic'
   for (const user of ['user-a', 'user-b', 'user-c'])
     assert.equal(await flags.getABTestVariant('experiment', user), 'active');
 });
+
+test('missing backend configuration rejects only the requested operation', async () => {
+  delete process.env[urlKey];
+  delete process.env[secretKey];
+  delete require.cache[service];
+  const flags = require(service);
+  await assert.rejects(flags.getFeatureFlag('release'), /storage is not configured/);
+});
+
+test('valid rollout updates keep the storage contract', async () => {
+  const { flags, requests } = fresh();
+  await flags.setFeatureFlag('release', true, { rolloutPercentage: 12, targetSegments: ['beta'], value: 0 });
+  const [, method, body] = requests[0];
+  assert.equal(method, 'POST');
+  const entry = JSON.parse(body);
+  assert.equal(entry.rollout_percentage, 12);
+  assert.deepEqual(entry.target_segments, ['beta']);
+  assert.equal(entry.value, 0);
+});
+
+test('invalid segment rule is not interpreted as unrestricted', async () => {
+  const { flags, requests } = fresh({ ...enabledFlag, target_segments: 'beta' });
+  await assert.rejects(flags.getFeatureFlag('release', 'user-a'), /target segments/i);
+  assert.equal(requests.length, 1);
+});
+
+test('typed model and cost getters retain valid zero-dollar caps', async () => {
+  const unset = fresh({ ...enabledFlag, value: null });
+  assert.equal(await unset.flags.getAIModel('user-a'), 'gpt-4-turbo-preview');
+  const capped = fresh({ ...enabledFlag, value: { daily: 0, monthly: 0 } });
+  assert.deepEqual(await capped.flags.getCostLimits('user-a'), { daily: 0, monthly: 0 });
+  const invalid = fresh({ ...enabledFlag, value: { daily: -1, monthly: 5 } });
+  await assert.rejects(invalid.flags.getCostLimits('user-a'), /invalid cost limit/i);
+});
